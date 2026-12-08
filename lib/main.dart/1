@@ -1,0 +1,283 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// ====== APNA NAAM YAHAN BADLO ======
+const appName = 'MyVideoAI';
+const orange = Color(0xFFFF5A00);
+const geminiModel = 'gemini-2.0-flash'; // model name badal sakte ho
+
+final ValueNotifier<List<Map<String, dynamic>>> projects = ValueNotifier([]);
+
+Future<void> loadProjects() async {
+  final p = await SharedPreferences.getInstance();
+  final raw = p.getString('projects');
+  if (raw != null) {
+    projects.value = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+  }
+}
+
+Future<void> saveProject(Map<String, dynamic> pr) async {
+  projects.value = [pr, ...projects.value];
+  final p = await SharedPreferences.getInstance();
+  await p.setString('projects', jsonEncode(projects.value));
+}
+
+void main() => runApp(const App());
+
+class App extends StatelessWidget {
+  const App({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: appName,
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          colorSchemeSeed: orange,
+          scaffoldBackgroundColor: const Color(0xFFFFFCF5),
+        ),
+        home: const Home(),
+      );
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key});
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  int tab = 0;
+  @override
+  void initState() {
+    super.initState();
+    loadProjects();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: const Text(appName,
+              style: TextStyle(fontWeight: FontWeight.w800)),
+          backgroundColor: Colors.transparent,
+        ),
+        body: IndexedStack(index: tab, children: const [
+          CreatePage(),
+          ProjectsPage(),
+          VaultPage(),
+        ]),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: tab,
+          onDestinationSelected: (i) => setState(() => tab = i),
+          destinations: const [
+            NavigationDestination(
+                icon: Icon(Icons.auto_awesome), label: 'Create'),
+            NavigationDestination(
+                icon: Icon(Icons.video_library), label: 'Projects'),
+            NavigationDestination(
+                icon: Icon(Icons.vpn_key), label: 'API Vault'),
+          ],
+        ),
+      );
+}
+
+Widget label(String t) => Padding(
+      padding: const EdgeInsets.only(top: 18, bottom: 8),
+      child: Text(t,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+    );
+
+Widget chips(List<String> opts, String sel, ValueChanged<String> on) => Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final o in opts)
+          ChoiceChip(
+            label: Text(o),
+            selected: o == sel,
+            selectedColor: orange,
+            labelStyle: TextStyle(color: o == sel ? Colors.white : null),
+            onSelected: (_) => on(o),
+          )
+      ],
+    );
+
+// ================= CREATE =================
+class CreatePage extends StatefulWidget {
+  const CreatePage({super.key});
+  @override
+  State<CreatePage> createState() => _CreatePageState();
+}
+
+class _CreatePageState extends State<CreatePage> {
+  String source = 'Niche / Idea';
+  String niche = 'Viral Facts';
+  String vLang = 'Urdu / Roman Urdu';
+  String cLang = 'Urdu / Roman Urdu';
+  String duration = '30s';
+  String voice = 'Charon';
+  String font = 'Bangers';
+  String pos = 'Bottom';
+  double size = 19;
+  String framing = 'Full 9:16';
+  double opacity = 15;
+  String motion = 'Zoom In';
+  String transition = 'Fade';
+  String filterName = 'None';
+  String style = 'Cinematic';
+  String tstyle = 'Classic';
+  final topic = TextEditingController();
+  final link = TextEditingController();
+  final watermark = TextEditingController();
+  bool busy = false;
+
+  static const langs = [
+    'Urdu / Roman Urdu', 'Hindi', 'English', 'Arabic', 'Korean',
+    'Portuguese', 'Turkish', 'Chinese'
+  ];
+
+  Future<void> generate() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = prefs.getString('gemini_key') ?? '';
+    if (key.isEmpty) {
+      toast('Pehle API Vault mein Gemini key daalo');
+      return;
+    }
+    setState(() => busy = true);
+    final idea = source == 'Niche / Idea'
+        ? (topic.text.trim().isEmpty
+            ? 'a viral $niche topic of your choice'
+            : topic.text.trim())
+        : 'the story of this YouTube video: ${link.text.trim()}';
+    final prompt = '''
+Write a $duration vertical short video about: $idea.
+Niche: $niche. Language of narration and SEO: $vLang. Captions language: $cLang.
+Return ONLY JSON: {"title":"","hook":"","scenes":[{"narration":"","visual_prompt":"(english image/video prompt, 5-6 sec scene)"}],"seo_title":"","description":"","hashtags":[""]}
+Start with a strong hook. Keep narration length matching $duration.''';
+    try {
+      final r = await http.post(
+        Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent?key=$key'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'contents': [
+            {'parts': [{'text': prompt}]}
+          ],
+          'generationConfig': {'responseMimeType': 'application/json'}
+        }),
+      );
+      if (r.statusCode != 200) throw 'Error ${r.statusCode}: ${r.body}';
+      final text = jsonDecode(r.body)['candidates'][0]['content']['parts'][0]
+          ['text'] as String;
+      final script = jsonDecode(text);
+      await saveProject({
+        'title': script['title'] ?? idea,
+        'duration': duration,
+        'lang': vLang,
+        'voice': voice,
+        'font': font,
+        'position': pos,
+        'size': size,
+        'framing': framing,
+        'watermark': watermark.text,
+        'opacity': opacity,
+        'motion': motion,
+        'transition': transition,
+        'filter': filterName,
+        'style': style,
+        'tstyle': tstyle,
+        'script': script,
+      });
+      toast('Script ready! Projects tab dekho');
+    } catch (e) {
+      toast('Failed: $e');
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  void toast(String m) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(m, maxLines: 3)));
+
+  @override
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          label('1. Niche & Story Source'),
+          chips(['Niche / Idea', 'YouTube Link'], source,
+              (v) => setState(() => source = v)),
+          const SizedBox(height: 10),
+          if (source == 'Niche / Idea') ...[
+            chips(['Viral Facts', 'AI & Tech News', 'Horror', 'Motivation',
+              'Kids Stories'], niche, (v) => setState(() => niche = v)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: topic,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                  labelText: 'Topic / Prompt (blank = AI pick)',
+                  border: OutlineInputBorder()),
+            ),
+          ] else
+            TextField(
+              controller: link,
+              decoration: const InputDecoration(
+                  labelText: 'YouTube link', border: OutlineInputBorder()),
+            ),
+          label('2. Languages, Duration & Voice'),
+          const Text('Video & SEO Language'),
+          chips(langs, vLang, (v) => setState(() => vLang = v)),
+          const SizedBox(height: 8),
+          const Text('Caption Language'),
+          chips(langs, cLang, (v) => setState(() => cLang = v)),
+          const SizedBox(height: 8),
+          const Text('Target Duration'),
+          chips(['15s', '30s', '45s', '1m', '1m 30s', '3m'], duration,
+              (v) => setState(() => duration = v)),
+          const SizedBox(height: 8),
+          const Text('AI Human Voiceover'),
+          chips(['Charon', 'Puck', 'Kore', 'Fenrir'], voice,
+              (v) => setState(() => voice = v)),
+          label('3. Captions'),
+          const Text('Caption Font'),
+          chips(['Bangers', 'Bebas Neue', 'Anton', 'Oswald', 'Montserrat', 'Poppins',
+            'Playfair Display', 'Pacifico'], font,
+              (v) => setState(() => font = v)),
+          const SizedBox(height: 8),
+          const Text('Text Style'),
+          chips(['Classic', 'Neon Glow', 'Bold Box', 'Minimal', 'Gold Luxe',
+            'Aesthetic Soft'], tstyle, (v) => setState(() => tstyle = v)),
+          const SizedBox(height: 8),
+          const Text('Caption Position'),
+          chips(['Top', 'Center', 'Bottom'], pos,
+              (v) => setState(() => pos = v)),
+          Row(children: [
+            const Text('Caption Size'),
+            Expanded(
+              child: Slider(
+                  value: size,
+                  min: 12,
+                  max: 40,
+                  onChanged: (v) => setState(() => size = v)),
+            ),
+            Text('${size.round()} sp'),
+          ]),
+          label('AI Style & Animation'),
+          const Text('AI Image Style'),
+          chips(['Cinematic', 'Anime', '3D Cartoon', 'Realistic', 'Comic',
+            'Dark Horror'], style, (v) => setState(() => style = v)),
+          const SizedBox(height: 8),
+          const Text('Scene Motion'),
+          chips(['None', 'Zoom In', 'Zoom Out', 'Pan'], motion,
+              (v) => setState(() => motion = v)),
+          const SizedBox(height: 8),
+          const Text('Transition'),
+          chips(['Cut', 'Fade'], transition,
+              (v) => setState(() => transition = v)),
+          const SizedBox(height: 8),
+          const Text('Color Filter'),
+          chips(['None', 'B&W', 'Warm', 'Cinematic', 'Vivid'], filterName,
+              (v) => setState(() => filterName = v)),
+          label('4. Format & Branding'),
+          chips(['1:1 Squ
